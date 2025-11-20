@@ -1,0 +1,6 @@
+# Core dependencies for the Virtual Keyboard project
+opencv-python
+numpy
+cvzone
+pynput
+mediapipe
