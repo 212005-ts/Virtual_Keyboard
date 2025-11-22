@@ -1,15 +1,14 @@
 import cv2
-import numpy as np
 import time
 import math
 from cvzone.HandTrackingModule import HandDetector
 from pynput.keyboard import Controller
 
 cap = cv2.VideoCapture(0)
-cap.set(3, 1280)
-cap.set(4, 720)
+cap.set(3, 960)
+cap.set(4, 540)
 
-detector = HandDetector(detectionCon=0.75, maxHands=1)
+detector = HandDetector(detectionCon=0.7, maxHands=1)
 keyboard = Controller()
 
 keys = [
@@ -19,249 +18,169 @@ keys = [
     ["SPACE","BACKSPACE","CLEAR"]
 ]
 
-frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
-frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
+ret, sample = cap.read()
+frame_width = sample.shape[1]
+frame_height = sample.shape[0]
 
-BOARD_MARGIN_X = 30
-BOARD_MARGIN_Y = 30
-KEY_GAP_X = 12
-KEY_GAP_Y = 18
-KEY_HEIGHT = 85
+button_w = 95
+button_h = 95
+gap = 16
 
-cols = len(keys[0])
-available_width = frame_width - 2 * BOARD_MARGIN_X
-key_width = max(65, int((available_width - (cols - 1) * KEY_GAP_X) / cols))
-keyboard_right = BOARD_MARGIN_X + cols * key_width + (cols - 1) * KEY_GAP_X
-total_rows = len(keys)
-keyboard_bottom = BOARD_MARGIN_Y + total_rows * KEY_HEIGHT + (total_rows - 1) * KEY_GAP_Y
-
-text_field_top = min(keyboard_bottom + 30, frame_height - 150)
-text_field_bottom = min(text_field_top + 120, frame_height - 20)
-TEXT_FIELD_LEFT = BOARD_MARGIN_X
-TEXT_FIELD_RIGHT = frame_width - BOARD_MARGIN_X
-
-KEY_COLOR = (255, 200, 80)
-KEY_HOVER_COLOR = (255, 230, 140)
-KEY_CLICK_COLOR = (255, 255, 180)
-TEXT_COLOR = (255, 255, 255)
-PANEL_COLOR = (255, 200, 80)
-BORDER_COLOR = (255, 255, 255)
-HEX_COLOR = (200, 240, 255)
-SCANLINE_COLOR = (200, 230, 255)
-
-finalText = ""
-
-SMOOTH_ALPHA = 0.75
-smooth_dist = None
-
-PINCH_THRESHOLD = 38
-UNPINCH_THRESHOLD = 55
-PINCH_COOLDOWN = 0.17
-
-smoothed_pos = {"8": None, "12": None}
-lastPinchTime = 0
-prev_frame_time = time.time()
+row_width = len(keys[0]) * button_w + (len(keys[0]) - 1) * gap
+keyboard_left = (frame_width - row_width) // 2
+keyboard_top = 50
 
 class Button:
-    def __init__(self, pos, text, size):
+    def __init__(self, pos, size, text):
         self.pos = pos
-        self.text = text
         self.size = size
+        self.text = text
 
 buttonList = []
-standard_rows = keys[:-1]
-special_row = keys[-1]
 
-for i, row in enumerate(standard_rows):
-    y = BOARD_MARGIN_Y + i * (KEY_HEIGHT + KEY_GAP_Y)
+for i, row in enumerate(keys[:-1]):
+    y = keyboard_top + i * (button_h + gap)
     for j, key in enumerate(row):
-        x = BOARD_MARGIN_X + j * (key_width + KEY_GAP_X)
-        buttonList.append(Button([x, y], key, size=[key_width, KEY_HEIGHT]))
+        x = keyboard_left + j * (button_w + gap)
+        buttonList.append(Button([x, y], [button_w, button_h], key))
 
-special_row_y = BOARD_MARGIN_Y + len(standard_rows) * (KEY_HEIGHT + KEY_GAP_Y)
-special_sizes = {
-    "SPACE": key_width * 3 + KEY_GAP_X * 2,
-    "BACKSPACE": key_width * 2 + KEY_GAP_X,
-    "CLEAR": key_width * 2 + KEY_GAP_X
-}
-current_x = BOARD_MARGIN_X
-for key in special_row:
-    w = special_sizes.get(key, key_width)
-    buttonList.append(Button([current_x, special_row_y], key, size=[w, KEY_HEIGHT]))
-    current_x += w + KEY_GAP_X
+special_y = keyboard_top + 3 * (button_h + gap)
 
-def euclidean(a, b):
-    return math.hypot(a[0]-b[0], a[1]-b[1])
+# FIXED: Correct width distribution
+space_w = int(button_w * 3)
+back_w = int(button_w * 2.2)
+clear_w = int(button_w * 2.1)
 
-def draw_hex_grid(img):
-    ov = img.copy()
-    h, w = img.shape[:2]
-    spacing = 60
-    for y in range(0, h + spacing, spacing):
-        for x in range(0, w + spacing, spacing):
-            x_off = x + int((y/spacing % 2) * (spacing/2))
-            cx = int(x_off % (w + spacing) - spacing)
-            cy = y - spacing // 2
-            cv2.circle(ov, (cx, cy), 6, HEX_COLOR, -1)
-    return cv2.addWeighted(ov, 0.04, img, 0.96, 0)
+row_total = space_w + back_w + clear_w + 2 * gap
+sx = (frame_width - row_total) // 2
 
-def draw_scanlines(img):
-    ov = img.copy()
-    h, w = img.shape[:2]
-    step = max(4, h // 28)
-    for y in range(0, h, step):
-        cv2.line(ov, (0, y), (w, y), SCANLINE_COLOR, 1)
-    return cv2.addWeighted(ov, 0.03, img, 0.97, 0)
+buttonList.append(Button([sx, special_y], [space_w, button_h], "SPACE"))
+sx += space_w + gap
+buttonList.append(Button([sx, special_y], [back_w, button_h], "BACKSPACE"))
+sx += back_w + gap
+buttonList.append(Button([sx, special_y], [clear_w, button_h], "CLEAR"))
 
-def draw_glow(img, x, y, w, h, color):
-    ov = img.copy()
-    for g in range(6, 0, -2):
-        c = tuple(min(255, ch + int(60 * (g / 6))) for ch in color)
-        cv2.rectangle(ov, (x - g, y - g), (x + w + g, y + h + g), c, 1)
-    return cv2.addWeighted(ov, 0.12, img, 0.88, 0)
+KEY_BORDER = (255, 255, 255)
+TEXT_COLOR = (255, 255, 255)
+CURSOR_COLOR = (255, 255, 255)
 
-def draw_gradient(img, x, y, w, h):
-    ov = img.copy()
-    for k in range(h):
-        b = 0.5 + (k / h) * 0.5
-        c = (int(KEY_COLOR[0] * b), int(KEY_COLOR[1] * b), int(KEY_COLOR[2] * b))
-        cv2.line(ov, (x, y + k), (x + w, y + k), c, 1)
-    return cv2.addWeighted(ov, 0.5, img, 0.5, 0)
+HOVER_BORDER = (200, 200, 200)
+CLICK_BORDER = (255, 255, 255)
 
-def draw_interface(img):
-    img = draw_hex_grid(img)
-    img = draw_scanlines(img)
-    ov = img.copy()
-    bottom = min(keyboard_bottom, img.shape[0] - 160)
-    cv2.rectangle(ov, (BOARD_MARGIN_X, BOARD_MARGIN_Y), (keyboard_right, bottom), PANEL_COLOR, cv2.FILLED)
-    img = cv2.addWeighted(ov, 0.18, img, 0.82, 0)
-    cv2.rectangle(img, (BOARD_MARGIN_X, BOARD_MARGIN_Y), (keyboard_right, bottom), BORDER_COLOR, 2)
+PINCH_THRESHOLD = 38
+UNPINCH_THRESHOLD = 56
+PINCH_COOLDOWN = 0.20
+SMOOTH_ALPHA = 0.75   # Faster + less lag than before
 
-    for b in buttonList:
-        x, y = b.pos
-        w, h = b.size
-        img = draw_gradient(img, x, y, w, h)
-        img = draw_glow(img, x, y, w, h, KEY_COLOR)
-        cv2.rectangle(img, (x, y), (x + w, y + h), BORDER_COLOR, 1)
-        fs = 4 if w <= key_width + 5 else 2
-        cv2.putText(img, b.text, (x + 15, y + int(h * 0.72)), cv2.FONT_HERSHEY_PLAIN, fs, TEXT_COLOR, 2)
+smooth_pos = {"8": None, "12": None}
+smooth_dist = None
+last_pinch = 0
+finalText = ""
+prev_t = time.time()
 
+def distance(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+# 100% transparent keys – only white borders and text
+def draw_key(img, x, y, w, h, text):
+    cv2.rectangle(img, (x, y), (x + w, y + h), KEY_BORDER, 3)
+    cv2.putText(img, text, (x + 20, y + int(h * 0.65)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.85, TEXT_COLOR, 2)
     return img
 
 while True:
     ok, img = cap.read()
-    if not ok:
-        break
-
     img = cv2.flip(img, 1)
-    t = time.time()
 
     hands, img = detector.findHands(img, flipType=False)
-    img = draw_interface(img)
+
+    # Draw transparent keys
+    for b in buttonList:
+        img = draw_key(img, b.pos[0], b.pos[1], b.size[0], b.size[1], b.text)
+
+    s8 = None
+    s12 = None
 
     if hands:
         lm = hands[0]["lmList"]
         p8 = (lm[8][0], lm[8][1])
         p12 = (lm[12][0], lm[12][1])
 
-        for k, pt in (("8", p8), ("12", p12)):
-            prev = smoothed_pos[k]
+        for k, p in (("8", p8), ("12", p12)):
+            prev = smooth_pos[k]
             if prev is None:
-                smoothed_pos[k] = pt
+                smooth_pos[k] = p
             else:
-                nx = int(prev[0] * SMOOTH_ALPHA + pt[0] * (1 - SMOOTH_ALPHA))
-                ny = int(prev[1] * SMOOTH_ALPHA + pt[1] * (1 - SMOOTH_ALPHA))
-                smoothed_pos[k] = (nx, ny)
+                nx = int(prev[0] * SMOOTH_ALPHA + p[0] * (1 - SMOOTH_ALPHA))
+                ny = int(prev[1] * SMOOTH_ALPHA + p[1] * (1 - SMOOTH_ALPHA))
+                smooth_pos[k] = (nx, ny)
 
-        s8 = smoothed_pos["8"]
-        s12 = smoothed_pos["12"]
+        s8 = smooth_pos["8"]
+        s12 = smooth_pos["12"]
 
-        if s8 is not None and s12 is not None:
-            raw_dist = euclidean(s8, s12)
+        if s8 and s12:
+            raw = distance(s8, s12)
             if smooth_dist is None:
-                smooth_dist = raw_dist
+                smooth_dist = raw
             else:
-                smooth_dist = smooth_dist * 0.70 + raw_dist * 0.30
+                smooth_dist = smooth_dist * 0.70 + raw * 0.30
 
-            if smooth_dist < PINCH_THRESHOLD and (t - lastPinchTime) > PINCH_COOLDOWN:
+            t = time.time()
+
+            # Pinch Detected
+            if smooth_dist < PINCH_THRESHOLD and (t - last_pinch) > PINCH_COOLDOWN:
                 for b in buttonList:
                     x, y = b.pos
                     w, h = b.size
                     if x < s8[0] < x + w and y < s8[1] < y + h:
-                        ov = img.copy()
-                        cv2.rectangle(ov, (x, y), (x + w, y + h), KEY_CLICK_COLOR, cv2.FILLED)
-                        img = cv2.addWeighted(ov, 0.9, img, 0.1, 0)
+
+                        # Click effect (border flash)
+                        cv2.rectangle(img, (x, y), (x + w, y + h), CLICK_BORDER, 4)
 
                         if b.text == "SPACE":
                             finalText += " "
-                            try:
-                                keyboard.press(" ")
-                                keyboard.release(" ")
-                            except:
-                                pass
+                            keyboard.press(" "); keyboard.release(" ")
                         elif b.text == "BACKSPACE":
                             finalText = finalText[:-1]
-                            try:
-                                keyboard.press("\b")
-                                keyboard.release("\b")
-                            except:
-                                pass
+                            keyboard.press("\b"); keyboard.release("\b")
                         elif b.text == "CLEAR":
                             finalText = ""
                         else:
                             finalText += b.text
-                            try:
-                                keyboard.press(b.text)
-                                keyboard.release(b.text)
-                            except:
-                                pass
+                            keyboard.press(b.text); keyboard.release(b.text)
 
-                        lastPinchTime = t
+                        last_pinch = t
                         break
 
-            if smooth_dist is not None and smooth_dist > UNPINCH_THRESHOLD:
-                lastPinchTime = 0
+            if smooth_dist > UNPINCH_THRESHOLD:
+                last_pinch = 0
 
-        if s8 is not None:
+        # Hover highlight (very fast – no blending)
+        if s8:
             for b in buttonList:
                 x, y = b.pos
                 w, h = b.size
                 if x < s8[0] < x + w and y < s8[1] < y + h:
-                    ov = img.copy()
-                    cv2.rectangle(ov, (x, y), (x + w, y + h), KEY_HOVER_COLOR, cv2.FILLED)
-                    alpha = 0.38 + 0.08 * math.sin(t * 4)
-                    img = cv2.addWeighted(ov, alpha, img, 1 - alpha, 0)
-                    img = draw_glow(img, x, y, w, h, KEY_HOVER_COLOR)
+                    cv2.rectangle(img, (x, y), (x + w, y + h), HOVER_BORDER, 3)
                     break
 
-    tf = img.copy()
-    cv2.rectangle(tf, (TEXT_FIELD_LEFT, int(text_field_top)), (TEXT_FIELD_RIGHT, int(text_field_bottom)),
-                  (255, 180, 80), cv2.FILLED)
-    img = cv2.addWeighted(tf, 0.12, img, 0.88, 0)
-    cv2.rectangle(img, (TEXT_FIELD_LEFT, int(text_field_top)),
-                  (TEXT_FIELD_RIGHT, int(text_field_bottom)), BORDER_COLOR, 2)
+            cv2.circle(img, s8, 10, CURSOR_COLOR, 2)
+            cv2.circle(img, s8, 4, CURSOR_COLOR, -1)
 
-    max_chars = max(10, (TEXT_FIELD_RIGHT - TEXT_FIELD_LEFT) // 25)
-    disp = finalText[-max_chars:]
-    cv2.putText(img, disp, (TEXT_FIELD_LEFT + 10, int(text_field_bottom) - 20),
-                cv2.FONT_HERSHEY_PLAIN, 5, TEXT_COLOR, 5)
+    # Text Field
+    tf_y1 = keyboard_top + 3 * (button_h + gap) + 140
+    tf_y2 = tf_y1 + 70
+    cv2.rectangle(img, (keyboard_left, tf_y1), (keyboard_left + row_width, tf_y2), (0, 0, 0), -1)
+    cv2.rectangle(img, (keyboard_left, tf_y1), (keyboard_left + row_width, tf_y2), KEY_BORDER, 2)
+    cv2.putText(img, finalText[-40:], (keyboard_left + 15, tf_y2 - 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.2, TEXT_COLOR, 3)
 
     now = time.time()
-    fps = 1 / (now - prev_frame_time + 1e-5)
-    prev_frame_time = now
-    fo = img.copy()
-    cv2.rectangle(fo, (frame_width - 150, frame_height - 50),
-                  (frame_width - 30, frame_height - 15), PANEL_COLOR, cv2.FILLED)
-    img = cv2.addWeighted(fo, 0.12, img, 0.88, 0)
-    cv2.putText(img, f"FPS: {int(fps)}", (frame_width - 140, frame_height - 25),
-                cv2.FONT_HERSHEY_PLAIN, 1, TEXT_COLOR, 1)
+    fps = int(1 / (now - prev_t + 1e-6))
+    prev_t = now
+    cv2.putText(img, f"FPS: {fps}", (20, frame_height - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, TEXT_COLOR, 2)
 
-    cv2.putText(img, "Virtual Keyboard - Jarvis HUD", (BOARD_MARGIN_X + 12, 36),
-                cv2.FONT_HERSHEY_COMPLEX, 0.8, TEXT_COLOR, 1)
-    cv2.putText(img, "Pinch to type", (frame_width - 240, 34),
-                cv2.FONT_HERSHEY_PLAIN, 1.1, TEXT_COLOR, 1)
-
-    cv2.imshow("Virtual Keyboard - Jarvis HUD", img)
+    cv2.imshow("Virtual Keyboard - Clean Transparent", img)
     if cv2.waitKey(1) & 0xFF == ord("q"):
         break
 
